@@ -11,6 +11,8 @@ async function startServer() {
     try {
         await connectDB();
         await connect();
+        await require("./src/catalog/feed").migrateDollarPrices();
+        if ((process.env.CATALOG_FEED_ENABLED ?? (process.env.NODE_ENV === 'production' ? 'false' : 'true')) === 'true') await require("./src/catalog/feed").startFeed();
 
         server = app.listen(PORT, () => {
             console.log(`Product service is running on port ${PORT}`);
