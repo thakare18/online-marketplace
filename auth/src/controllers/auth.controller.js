@@ -331,15 +331,13 @@ async function addUserAddress(req, res) {
         const { street, city, state, country, isDefault } = req.body;
         const zip = req.body.zip ?? req.body.pincode;
 
-        const user = await userModel.findOneAndUpdate(
-            { _id: id },
-            {
-                $push: {
-                    addresses: { street, city, state, zip, country, isDefault }
-                }
-            },
-            { returnDocument: 'after' }
-        );
+        const makeDefault=isDefault===true || isDefault==='true';
+        const address={_id:new userModel.base.Types.ObjectId(),street,city,state,zip,country,isDefault:makeDefault};
+        const update=makeDefault ? [{$set:{addresses:{$concatArrays:[
+            {$map:{input:{$ifNull:['$addresses',[]]},as:'entry',in:{$mergeObjects:['$$entry',{isDefault:false}]}}},
+            {$literal:[address]}
+        ]}}}] : {$push:{addresses:address}};
+        const user=await userModel.findOneAndUpdate({_id:id},update,{returnDocument:'after',updatePipeline:makeDefault});
 
         if (!user) {
             return res.status(404).json({ message: 'User not found' });

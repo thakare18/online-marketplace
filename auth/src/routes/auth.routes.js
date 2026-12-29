@@ -69,7 +69,9 @@ router.get(
     authMiddleware,
     authorizeRoles('admin'),
     async (req, res) => {
-        return res.status(200).json({ message: 'Admin: user list endpoint' });
+        const page=Math.max(1,parseInt(req.query.page,10)||1);
+        const rows=await require('../models/user.model').find().select('username email role').sort({_id:1}).skip((page-1)*25).limit(26).lean();
+        return res.json({users:rows.slice(0,25),hasMore:rows.length>25});
     }
 );
 
