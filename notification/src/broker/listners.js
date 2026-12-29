@@ -62,7 +62,7 @@ async function sendNotificationSafely({ eventName, data, rawEnvelope, getTemplat
         const recipient = data.email || defaultRecipient;
         const idempotencyKey = rawEnvelope?.id
             || rawEnvelope?.eventId
-            || `${eventName}_${data.orderId || data.paymentId || data.transactionId || data.id || recipient}_${data.newStatus || data.status || ''}`;
+            || `${eventName}_${data.orderId || data.paymentId || data.transactionId || data.productId || data.id || recipient}_${data.newStatus || data.status || ''}`;
 
         // Idempotency check
         if (await isDuplicate(idempotencyKey)) {
@@ -76,6 +76,11 @@ async function sendNotificationSafely({ eventName, data, rawEnvelope, getTemplat
         }
 
         const { subject, text, html } = getTemplate(data);
+        if (process.env.INBOX_ONLY === 'true') {
+            await recordNotification({eventId:idempotencyKey,recipient,channel:'IN_APP',event:eventName,subject,body:text,status:'SENT'});
+            processedEvents.add(idempotencyKey);
+            return;
+        }
         const result = await sendEmail(recipient, subject, text, html);
 
         if (result && result.success) {

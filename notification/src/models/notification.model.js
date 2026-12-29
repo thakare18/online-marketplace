@@ -12,9 +12,10 @@ const notificationSchema = new mongoose.Schema(
             required: true,
             trim: true,
         },
+        readAt: { type: Date, default: null },
         channel: {
             type: String,
-            enum: ['EMAIL', 'SMS', 'PUSH'],
+            enum: ['EMAIL', 'SMS', 'PUSH', 'IN_APP'],
             default: 'EMAIL',
         },
         event: {
@@ -48,6 +49,8 @@ const notificationSchema = new mongoose.Schema(
 
 // Compound index to help check idempotency per event and recipient
 notificationSchema.index({ eventId: 1, recipient: 1 });
+
+notificationSchema.index({ recipient: 1, readAt: 1 });
 
 const Notification = mongoose.model('Notification', notificationSchema);
 

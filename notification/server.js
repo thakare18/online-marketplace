@@ -3,6 +3,7 @@ const app = require('./src/app');
 
 const PORT = process.env.PORT || 3006;
 
+require('mongoose').connect(process.env.MONGO_URL || process.env.MONGO_URI).catch(() => console.error('Notification database unavailable'));
 const server = app.listen(PORT, () => {
     console.log(`Notification service is running on port ${PORT}`);
 });
