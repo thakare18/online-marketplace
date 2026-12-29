@@ -52,7 +52,15 @@ router.patch(
 // PATCH /api/orders/:id/payment-status — Payment service callback (sync payment status)
 router.patch(
     '/:id/payment-status',
-    authMiddleware(['user', 'admin']),
+    (req, res, next) => {
+        try {
+            const token = req.headers.authorization?.split(' ')[1];
+            const claims = require('jsonwebtoken').verify(token, process.env.JWT_SECRET);
+            if (claims.scope === 'payment:sync' && claims.orderId === req.params.id &&
+                claims.paymentStatus === req.body.paymentStatus) return next();
+        } catch { /* Only the payment service can synchronize payment state. */ }
+        return res.status(403).json({ message: 'Payment service authorization required' });
+    },
     orderController.updateOrderPaymentStatus
 );
 

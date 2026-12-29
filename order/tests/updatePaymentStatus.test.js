@@ -13,7 +13,9 @@ jest.mock('axios', () => ({
 }));
 const request = require('supertest');
 const app = require('../src/app');
-const { getAuthCookie } = require('./setup.js/auth');
+function serviceToken(orderId, paymentStatus) {
+    return 'Bearer ' + require('jsonwebtoken').sign({ scope: 'payment:sync', orderId, paymentStatus }, process.env.JWT_SECRET);
+}
 const orderModel = require('../src/models/order.model');
 
 describe('PATCH /api/orders/:id/payment-status — Payment sync endpoint', () => {
@@ -50,7 +52,7 @@ describe('PATCH /api/orders/:id/payment-status — Payment sync endpoint', () =>
 
         const res = await request(app)
             .patch(`/api/orders/${orderId}/payment-status`)
-            .set('Cookie', getAuthCookie({ userId: ownerId }))
+            .set('Authorization', serviceToken(orderId, 'PAID'))
             .send({ paymentStatus: 'PAID' })
             .expect(200);
 
@@ -88,7 +90,7 @@ describe('PATCH /api/orders/:id/payment-status — Payment sync endpoint', () =>
 
         const res = await request(app)
             .patch(`/api/orders/${orderId}/payment-status`)
-            .set('Cookie', getAuthCookie({ userId: ownerId }))
+            .set('Authorization', serviceToken(orderId, 'REFUNDED'))
             .send({ paymentStatus: 'REFUNDED' })
             .expect(200);
 
@@ -98,7 +100,7 @@ describe('PATCH /api/orders/:id/payment-status — Payment sync endpoint', () =>
     it('returns 400 for invalid paymentStatus', async () => {
         const res = await request(app)
             .patch(`/api/orders/${orderId}/payment-status`)
-            .set('Cookie', getAuthCookie({ userId: ownerId }))
+            .set('Authorization', serviceToken(orderId, 'INVALID_STATUS'))
             .send({ paymentStatus: 'INVALID_STATUS' })
             .expect(400);
 
@@ -109,7 +111,7 @@ describe('PATCH /api/orders/:id/payment-status — Payment sync endpoint', () =>
         const nonExistentId = '507f1f77bcf86cd799439099';
         const res = await request(app)
             .patch(`/api/orders/${nonExistentId}/payment-status`)
-            .set('Cookie', getAuthCookie({ userId: ownerId }))
+            .set('Authorization', serviceToken(nonExistentId, 'PAID'))
             .send({ paymentStatus: 'PAID' })
             .expect(404);
 
