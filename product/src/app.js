@@ -67,7 +67,7 @@ app.use((req, res) => {
 app.use((err, req, res, next) => {
     console.error('[Product] Unhandled error:', err.message);
     const isDev = process.env.NODE_ENV !== 'production';
-    res.status(err.status || 500).json({
+    res.status(err.name==='MulterError' ? 400 : err.status || 500).json({
         message: err.message || 'Internal server error',
         ...(isDev && { stack: err.stack })
     });
