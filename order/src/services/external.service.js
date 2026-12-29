@@ -1,4 +1,10 @@
 const axios = require('axios');
+const jwt = require('jsonwebtoken');
+
+function stockHeaders(productId, action) {
+    const token = jwt.sign({ scope: 'order:stock', productId, action }, process.env.JWT_SECRET, { expiresIn: '30s' });
+    return { Authorization: `Bearer ${token}` };
+}
 
 const PRODUCT_SERVICE_URL = process.env.PRODUCT_SERVICE_URL || 'http://localhost:3001';
 const CART_SERVICE_URL = process.env.CART_SERVICE_URL || 'http://localhost:3002';
@@ -40,7 +46,7 @@ async function decrementProductStock(productId, quantity, authToken) {
             `${PRODUCT_SERVICE_URL}/api/products/${productId}/stock`,
             { action: 'decrement', quantity },
             {
-                headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+                headers: stockHeaders(productId, 'decrement'),
                 timeout: 5000,
             }
         );
@@ -73,7 +79,7 @@ async function incrementProductStock(productId, quantity, authToken) {
             `${PRODUCT_SERVICE_URL}/api/products/${productId}/stock`,
             { action: 'increment', quantity },
             {
-                headers: authToken ? { Authorization: `Bearer ${authToken}` } : {},
+                headers: stockHeaders(productId, 'increment'),
                 timeout: 5000,
             }
         );

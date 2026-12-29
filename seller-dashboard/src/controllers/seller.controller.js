@@ -329,35 +329,30 @@ async function createProduct(req, res) {
 
         // Call Product service
         try {
-            const response = await axios.post(`${PRODUCT_SERVICE_URL}/api/products`, req.body, {
+            const multipart=req.is('multipart/form-data');
+            const response = await axios.post(`${PRODUCT_SERVICE_URL}/api/products`, multipart ? req : req.body, {
+                maxRedirects:0,
+                maxBodyLength:26*1024*1024,
                 headers: {
                     Authorization: `Bearer ${token}`,
                     'Content-Type': req.headers['content-type'] || 'application/json',
                 },
-                timeout: 5000,
+                timeout: multipart ? 60000 : 5000,
             });
-            createdProduct = response.data?.product || response.data;
+            createdProduct = response.data?.product || response.data?.data || response.data;
         } catch (apiErr) {
-            // If Product service is unreachable in tests / isolated runs, create in local model
             if (apiErr.response) {
                 return res.status(apiErr.response.status).json(apiErr.response.data);
             }
-            console.warn('[Seller-Dashboard] Product service call failed, writing to read-model:', apiErr.message);
+            return res.status(503).json({message:'Product service unavailable'});
         }
 
-        if (!createdProduct) {
-            createdProduct = await productModel.create({
-                ...req.body,
-                seller: sellerId,
-            });
-        } else {
-            // Sync to local read-model
-            await productModel.findOneAndUpdate(
-                { _id: createdProduct._id },
-                { $set: { ...createdProduct, seller: sellerId } },
-                { upsert: true, new: true }
-            );
-        }
+        if (!createdProduct?._id) return res.status(502).json({message:'Invalid product service response'});
+        await productModel.findOneAndUpdate(
+            { _id: createdProduct._id },
+            { $set: { ...createdProduct, seller: sellerId } },
+            { upsert: true, new: true }
+        );
 
         return res.status(201).json({
             message: 'Product created successfully',
@@ -394,26 +389,16 @@ async function updateProduct(req, res) {
                 headers: { Authorization: `Bearer ${token}` },
                 timeout: 5000,
             });
-            updatedProduct = response.data?.product || response.data;
+            updatedProduct = response.data?.product || response.data?.data || response.data;
         } catch (apiErr) {
             if (apiErr.response) {
                 return res.status(apiErr.response.status).json(apiErr.response.data);
             }
+            if (!apiErr.response) return res.status(503).json({message:'Product service unavailable'});
         }
 
-        if (!updatedProduct) {
-            updatedProduct = await productModel.findByIdAndUpdate(
-                id,
-                { $set: req.body },
-                { new: true, runValidators: true }
-            );
-        } else {
-            await productModel.findByIdAndUpdate(id, { $set: updatedProduct }, { new: true });
-        }
-
-        if (!updatedProduct) {
-            return res.status(404).json({ message: 'Product not found' });
-        }
+        if (!updatedProduct?._id) return res.status(502).json({message:'Invalid product service response'});
+        await productModel.findByIdAndUpdate(id, { $set: updatedProduct }, { upsert: true, new: true });
 
         return res.status(200).json({
             message: 'Product updated successfully',
@@ -453,6 +438,7 @@ async function deleteProduct(req, res) {
             if (apiErr.response && apiErr.response.status !== 404) {
                 return res.status(apiErr.response.status).json(apiErr.response.data);
             }
+            if (!apiErr.response) return res.status(503).json({message:'Product service unavailable'});
         }
 
         await productModel.findByIdAndDelete(id);
@@ -567,21 +553,12 @@ async function updateInventory(req, res) {
             if (apiErr.response) {
                 return res.status(apiErr.response.status).json(apiErr.response.data);
             }
+            if (!apiErr.response) return res.status(503).json({message:'Product service unavailable'});
         }
 
-        // Fallback local update
-        if (updatedStock === null || updatedStock === undefined) {
-            const action = payload.action || 'set';
-            const qty = Number(payload.quantity || payload.stock) || 0;
-
-            if (action === 'set') product.stock = qty;
-            else if (action === 'increment') product.stock += qty;
-            else if (action === 'decrement') product.stock = Math.max(0, product.stock - qty);
-            await product.save();
-        } else {
-            product.stock = updatedStock;
-            await product.save();
-        }
+        if (typeof updatedStock !== 'number') return res.status(502).json({message:'Invalid stock response'});
+        product.stock = updatedStock;
+        await product.save();
 
         return res.status(200).json({
             message: 'Inventory updated successfully',
