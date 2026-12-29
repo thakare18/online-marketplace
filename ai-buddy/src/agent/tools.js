@@ -154,8 +154,8 @@ const getCart = tool(
 
             const cart = response.data?.cart || response.data?.card || response.data;
             const items = (cart?.items || []).map(item => ({
-                productId: item.product?._id || item.product,
-                title: item.product?.title || undefined,
+                productId: item.productId || item.product?._id || item.product,
+                title: item.title || item.product?.title || undefined,
                 quantity: item.quantity,
                 price: item.price ? `${item.price.amount} ${item.price.currency}` : undefined
             }));
@@ -163,7 +163,7 @@ const getCart = tool(
             return JSON.stringify({
                 itemCount: items.length,
                 items,
-                totalPrice: cart?.totalPrice || 0
+                totalPrice: cart?.totals?.subtotal ?? cart?.totalPrice ?? 0
             });
         } catch (error) {
             return handleServiceError(error, "Cart Service");
@@ -298,7 +298,7 @@ const getOrderDetails = tool(
                     quantity: i.quantity,
                     price: i.price
                 })),
-                address: order.address,
+                address: order.shippingAddress || order.address,
                 createdAt: order.createdAt
             });
         } catch (error) {

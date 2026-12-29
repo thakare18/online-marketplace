@@ -67,6 +67,12 @@ async function getCart(req, res) {
             card = await cardModel.create({ user: userId, items: [] });
         }
 
+        const legacyItems = card.items.filter(item => item.price?.currency === 'USD');
+        for (const item of legacyItems) {
+            const current = await getProduct(String(item.productId),extractToken(req));
+            if (current.price?.currency === 'INR') item.price = current.price;
+        }
+        if (legacyItems.length && card.isModified('items')) await card.save();
         return res.status(200).json({
             cart: formatCart(card),
             totals: computeTotals(card.items),
