@@ -37,6 +37,7 @@ async function publishToQueue(queueName, data = {}) {
 
 // for consuming messages from queue subscribe to the queue automatically whenever there is a new message in the queue
 async function subscribeToQueue(queueName, callback) {
+    if (queueName.startsWith('order.')) queueName = 'SELLER.' + queueName;
     try {
         if (!channel || !connection) await connect();
         if (!channel) {

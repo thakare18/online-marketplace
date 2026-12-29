@@ -10,7 +10,7 @@ module.exports = async function listenForEvents() {
         try {
             if (!user || !user.email) return;
             await userModel.findOneAndUpdate(
-                { email: user.email },
+                { _id: user.id || user._id },
                 { $set: user },
                 { upsert: true, returnDocument: 'after' }
             );
@@ -23,7 +23,7 @@ module.exports = async function listenForEvents() {
     async function handleProductCreated(product) {
         try {
             if (!product) return;
-            const id = product._id || product.id;
+            const id = product._id || product.id || product.productId;
             if (!id) return;
             await productModel.findOneAndUpdate(
                 { _id: id },
@@ -41,7 +41,7 @@ module.exports = async function listenForEvents() {
     await subscribeToQueue('product.updated', async (product) => {
         try {
             if (!product) return;
-            const id = product._id || product.id;
+            const id = product._id || product.id || product.productId;
             if (!id) return;
             await productModel.findByIdAndUpdate(id, { $set: product }, { returnDocument: 'after' });
         } catch (err) {
