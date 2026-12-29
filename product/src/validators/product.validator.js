@@ -30,8 +30,8 @@ const createProductValidators = [
         .withMessage('priceAmount must be a number > 0'),
     body('priceCurrency')
         .optional()
-        .isIn(['USD', 'INR'])
-        .withMessage('priceCurrency must be USD or INR'),
+        .isIn(['INR'])
+        .withMessage('Enter the product price in INR'),
     body('category')
         .optional()
         .isString()

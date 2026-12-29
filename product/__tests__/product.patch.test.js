@@ -114,7 +114,7 @@ describe('PATCH /api/products/:id (SELLER)', () => {
         const payload = {
             title: 'New',
             description: 'NewDesc',
-            price: { amount: 25, currency: 'USD' },
+            price: { amount: 25, currency: 'INR' },
         };
 
         const res = await request(app)

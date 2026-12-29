@@ -48,17 +48,21 @@ async function createProduct(req, res) {
 
         // Upload images - handle individual upload failures gracefully
         let images = [];
+        if (req.body.imageUrl) {
+            let url;
+            try { url = new URL(req.body.imageUrl); } catch {}
+            if (url?.protocol !== 'https:') return res.status(400).json({message:'Use an HTTPS product photo URL'});
+            images.push({url:url.href, thumbnail:url.href});
+        }
         if (req.files && req.files.length > 0) {
             const uploadResults = await Promise.allSettled(
                 req.files.map(file => uploadImage({ buffer: file.buffer }))
             );
-            images = uploadResults
-                .filter(r => r.status === 'fulfilled')
-                .map(r => r.value);
+            images.push(...uploadResults.filter(r=>r.status==='fulfilled').map(r=>r.value));
 
             const failures = uploadResults.filter(r => r.status === 'rejected');
             if (failures.length > 0) {
-                console.warn(`${failures.length} image(s) failed to upload`);
+                return res.status(422).json({message:'Photo upload failed. Choose JPEG, PNG or WebP photos up to 5 MB and try again.'});
             }
         }
 
@@ -79,6 +83,7 @@ async function createProduct(req, res) {
             price: product.price,
             seller: product.seller,
             category: product.category,
+            description:product.description,images:product.images,
             stock: product.stock,
         });
 
@@ -93,6 +98,7 @@ async function createProduct(req, res) {
 
         await publishProductEvent('PRODUCT_NOTIFICATION.PRODUCT_CREATED', {
             email: req.user.email,
+            title: product.title,
             productId: product._id,
             sellerId: seller,
         });
@@ -209,7 +215,8 @@ async function updateProduct(req, res) {
                     product.price.amount = newAmount;
                 }
                 if (req.body.price.currency !== undefined) {
-                    product.price.currency = req.body.price.currency;
+                    if (req.body.price.currency !== 'INR') return res.status(400).json({message:'Enter the product price in INR'});
+                    product.price.currency = 'INR';
                 }
             } else if (key === 'stock') {
                 const newStock = Number(req.body.stock);
@@ -230,6 +237,7 @@ async function updateProduct(req, res) {
             price: product.price,
             seller: product.seller,
             category: product.category,
+            description:product.description,images:product.images,
             stock: product.stock,
         });
 
@@ -329,23 +337,28 @@ async function updateStock(req, res) {
         }
 
         let product;
+        const ownerFilter = req.user?.role === 'seller' ? {seller:req.user.id} : {};
+        if (!req.user && action !== 'set') {
+            const unlimited = await productModel.findOne({_id:id, stock:{$type:10}});
+            if (unlimited) return res.json({message:'Available on demand', product:{id,stock:null}});
+        }
 
         if (action === 'set') {
             product = await productModel.findOneAndUpdate(
-                { _id: id },
+                { _id: id, ...ownerFilter },
                 { $set: { stock: qty } },
                 { returnDocument: 'after', runValidators: true }
             );
         } else if (action === 'increment') {
             product = await productModel.findOneAndUpdate(
-                { _id: id },
+                { _id: id, ...ownerFilter },
                 { $inc: { stock: qty } },
                 { returnDocument: 'after', runValidators: true }
             );
         } else if (action === 'decrement') {
             // Atomic decrement: only decrement if stock >= qty (prevents negative)
             product = await productModel.findOneAndUpdate(
-                { _id: id, stock: { $gte: qty } },
+                { _id: id, ...ownerFilter, stock: { $gte: qty } },
                 { $inc: { stock: -qty } },
                 { returnDocument: 'after', runValidators: true }
             );
