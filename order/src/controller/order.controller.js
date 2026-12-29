@@ -21,6 +21,7 @@ async function publishOrderEvent(eventName, data) {
     };
     try {
         await publishToQueue(eventName, payload);
+        if (['order.cancelled','order.status_updated'].includes(eventName)) await publishToQueue('SELLER.'+eventName,payload);
     } catch (err) {
         console.warn(`[ORDER] Failed to publish event ${eventName}:`, err.message);
     }
@@ -87,6 +88,9 @@ async function createOrder(req, res) {
             // Use authoritative unit price from Product service
             const unitPrice = product.price?.amount ?? 0;
             const currency = product.price?.currency ?? 'INR';
+            if (orderItems.length && orderItems[0].price.currency !== currency) {
+                return res.status(409).json({ message: 'Check out items in one currency at a time' });
+            }
             const lineTotal = unitPrice * item.quantity;
 
             // Server-side stock check before attempting atomic decrement
@@ -141,6 +145,7 @@ async function createOrder(req, res) {
 
         // 6. Create order record
         const order = await orderModel.create({
+            customerEmail:req.user.email,
             user: user.id,
             items: orderItems,
             status: 'PENDING',
@@ -164,7 +169,7 @@ async function createOrder(req, res) {
             orderId: order._id,
             user: order.user,
             userId: order.user,
-            email: req.user?.email,
+            email: order.customerEmail || (String(order.user) === req.user.id ? req.user.email : undefined),
             username: req.user?.username,
             items: order.items,
             totalPrice: order.totalPrice,
@@ -299,7 +304,7 @@ async function cancelOrderById(req, res) {
         await publishOrderEvent('order.cancelled', {
             orderId: order._id,
             userId: order.user,
-            email: req.user?.email,
+            email: order.customerEmail || (String(order.user) === req.user.id ? req.user.email : undefined),
             username: req.user?.username,
             items: order.items.map(i => ({ productId: i.product, quantity: i.quantity })),
         });
@@ -373,6 +378,7 @@ async function updateOrderStatus(req, res) {
             return res.status(400).json({ message: 'Invalid order ID' });
         }
 
+        if(status==="CANCELLED") return cancelOrderById(req,res);
         const validStatuses = ['PENDING', 'CONFIRMED', 'SHIPPED', 'DELIVERED', 'CANCELLED'];
         if (!validStatuses.includes(status)) {
             return res.status(400).json({ message: `Invalid status: ${status}` });
@@ -390,13 +396,14 @@ async function updateOrderStatus(req, res) {
             });
         }
 
+        const previousStatus = order.status;
         order.status = status;
         await order.save();
 
         await publishOrderEvent('order.status_updated', {
             orderId: order._id,
             userId: order.user,
-            previousStatus: order.status,
+            previousStatus,email:order.customerEmail,
             newStatus: status,
         });
 
@@ -411,7 +418,7 @@ async function updateOrderStatus(req, res) {
 /**
  * PATCH /api/orders/:id/payment-status
  * Called by Payment service after successful Razorpay verification.
- * Accepts user or admin tokens (service-to-service call).
+ * Requires an order-bound payment service credential.
  */
 async function updateOrderPaymentStatus(req, res) {
     const orderId = req.params.id;

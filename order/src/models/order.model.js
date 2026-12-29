@@ -40,6 +40,7 @@ const orderItemSchema = new mongoose.Schema({
 });
 
 const orderSchema = new mongoose.Schema({
+    customerEmail:String,
     user: {
         type: mongoose.Schema.Types.ObjectId,
         required: true,
