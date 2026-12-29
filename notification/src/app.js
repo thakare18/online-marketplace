@@ -34,6 +34,7 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: '10kb' }));
+app.use('/api/notifications', require('./inbox'));
 
 // Auto-connect and register listeners in normal runtime
 if (process.env.NODE_ENV !== 'test') {
