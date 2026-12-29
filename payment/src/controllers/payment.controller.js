@@ -1,3 +1,4 @@
+const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const paymentModel = require('../models/payment.model');
@@ -54,8 +55,9 @@ async function publishEvent(queueName, eventName, data) {
  * Update Order paymentStatus via Order service API.
  * Non-fatal — logs warning if Order service is unavailable.
  */
-async function updateOrderPaymentStatus(orderId, paymentStatus, token) {
+async function updateOrderPaymentStatus(orderId, paymentStatus) {
     try {
+        const token = jwt.sign({ scope: 'payment:sync', orderId, paymentStatus }, process.env.JWT_SECRET, { expiresIn: '30s' });
         await axios.patch(
             `${ORDER_SERVICE_URL}/api/orders/${orderId}/payment-status`,
             { paymentStatus },
@@ -134,6 +136,7 @@ async function createPayment(req, res) {
                 message: 'Payment already initiated',
                 payment: existingPayment,
                 razorpayOrderId: existingPayment.razorpayOrderId,
+                razorpayKeyId: process.env.RAZORPAY_KEY_ID,
             });
         }
 
@@ -223,9 +226,60 @@ async function createPayment(req, res) {
  * - Updates order paymentStatus via Order service
  * - Publishes payment.completed event
  */
+async function finishCapture(req,res,payment,receipt,signature) {
+    if (!receipt?.id || receipt.order_id!==payment.razorpayOrderId || receipt.currency!==payment.price.currency || Number(receipt.amount)!==payment.price.amount) {
+        return res.status(409).json({message:'Gateway receipt does not match the order'});
+    }
+    if(receipt.status!=='captured') return res.status(202).json({message:'Awaiting payment capture',payment});
+    const paymentId=receipt.id;
+    const completed=await paymentModel.findOneAndUpdate({_id:payment._id,status:'CREATED'},{$set:{status:'COMPLETED',paymentId,...(signature?{signature}:{})}},{returnDocument:'after'});
+    if(!completed) {
+        const current=await paymentModel.findById(payment._id);
+        return res.status(current?.status==='COMPLETED'?200:409).json({message:'Payment state changed',payment:current});
+    }
+    payment=completed;
+        // 4. Update Order paymentStatus via Order service API
+        await updateOrderPaymentStatus(String(payment.order), 'PAID');
+
+        // 5. Publish payment.completed event
+        await publishEvent('PAYMENT_NOTIFICATION.PAYMENT_COMPLETED', 'payment.completed', {
+            email: req.user.email,
+            username: req.user.username || req.user.fullName?.firstName || 'Customer',
+            orderId: String(payment.order),
+            paymentId: String(payment._id),
+            transactionId: paymentId,           // Razorpay paymentId as transaction ref
+            amount: payment.price.amount / 100, // convert paise → rupees for display
+            currency: payment.price.currency,
+        });
+
+        // Legacy queue name for backward compat
+        await publishEvent('PAYMENT_SELLER_DASHBOARD.PAYMENT_UPDATED', 'payment.completed', {
+            paymentId: String(payment._id),
+            orderId: String(payment.order),
+            status: 'COMPLETED',
+        });
+
+        return res.status(200).json({ message: 'Payment verified successfully', payment });
+
+}
+
+async function reconcilePayment(req,res) {
+    try{
+        if(!mongoose.Types.ObjectId.isValid(req.params.orderId))return res.status(400).json({message:'Invalid order ID'});
+        const payment=await paymentModel.findOne({order:req.params.orderId,user:req.user.id}).sort({createdAt:-1});
+        if(!payment)return res.status(404).json({message:'Payment not found'});
+        if(payment.status!=='CREATED')return res.json({payment});
+        const gateway=getRazorpayClient();
+        if(!gateway)return res.status(503).json({message:'Payment gateway not configured'});
+        const attempts=await gateway.orders.fetchPayments(payment.razorpayOrderId);
+        const receipt=attempts.items?.find(item=>item.status==='captured');
+        if(!receipt)return res.status(202).json({message:'Awaiting payment capture',payment});
+        return await finishCapture(req,res,payment,receipt);
+    } catch {return res.status(502).json({message:'Unable to reconcile payment with Razorpay'});}
+}
+
 async function verifyPayment(req, res) {
     const { razorpayOrderId, paymentId, signature } = req.body || {};
-    const token = extractToken(req);
 
     if (!razorpayOrderId || !paymentId || !signature) {
         return res.status(400).json({ message: 'razorpayOrderId, paymentId, and signature are required' });
@@ -242,6 +296,7 @@ async function verifyPayment(req, res) {
             // Check if already completed (idempotent) or in another terminal state
             const existingPayment = await paymentModel.findOne({ razorpayOrderId });
             if (existingPayment) {
+                if (String(existingPayment.user) !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
                 if (existingPayment.status === 'COMPLETED') {
                     return res.status(200).json({ message: 'Payment already verified', payment: existingPayment });
                 }
@@ -254,6 +309,8 @@ async function verifyPayment(req, res) {
             }
             return res.status(404).json({ message: 'Payment not found or already processed' });
         }
+
+        if (String(payment.user) !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
 
         // 2. Verify HMAC-SHA256 signature
         // FIX: was using deep node_modules path import; use crypto directly (same algorithm)
@@ -296,35 +353,10 @@ async function verifyPayment(req, res) {
             return res.status(400).json({ message: 'Invalid payment signature' });
         }
 
-        // 3. Signature valid — mark COMPLETED
-        payment.paymentId = paymentId;
-        payment.signature = signature;
-        payment.status = 'COMPLETED';
-        await payment.save();
-
-        // 4. Update Order paymentStatus via Order service API
-        await updateOrderPaymentStatus(String(payment.order), 'PAID', token);
-
-        // 5. Publish payment.completed event
-        await publishEvent('PAYMENT_NOTIFICATION.PAYMENT_COMPLETED', 'payment.completed', {
-            email: req.user.email,
-            username: req.user.username || req.user.fullName?.firstName || 'Customer',
-            orderId: String(payment.order),
-            paymentId: String(payment._id),
-            transactionId: paymentId,           // Razorpay paymentId as transaction ref
-            amount: payment.price.amount / 100, // convert paise → rupees for display
-            currency: payment.price.currency,
-        });
-
-        // Legacy queue name for backward compat
-        await publishEvent('PAYMENT_SELLER_DASHBOARD.PAYMENT_UPDATED', 'payment.completed', {
-            paymentId: String(payment._id),
-            orderId: String(payment.order),
-            status: 'COMPLETED',
-        });
-
-        return res.status(200).json({ message: 'Payment verified successfully', payment });
-
+        let receipt;
+        try { receipt=await getRazorpayClient().payments.fetch(paymentId); }
+        catch {return res.status(502).json({message:'Unable to confirm payment with Razorpay. Refresh the order status.'});}
+        return await finishCapture(req,res,payment,receipt,signature);
     } catch (err) {
         // FIX: catch block was referencing `payment` which may be undefined here
         console.error('[Payment] verifyPayment error:', err.message);
@@ -411,7 +443,6 @@ async function getPaymentByOrder(req, res) {
 async function refundPayment(req, res) {
     const { paymentId } = req.params;
     const { amount, reason } = req.body || {};
-    const token = extractToken(req);
 
     if (!mongoose.Types.ObjectId.isValid(paymentId)) {
         return res.status(400).json({ message: 'Invalid payment ID' });
@@ -435,22 +466,17 @@ async function refundPayment(req, res) {
             });
         }
 
-        let refundResult = { id: `rfnd_${Date.now()}` };
+        let refundResult;
         const razorpay = getRazorpayClient();
-        if (razorpay && payment.paymentId) {
-            try {
-                const refundPayload = {};
-                if (amount) {
-                    refundPayload.amount = Math.round(amount * 100);
-                }
-                refundResult = await razorpay.payments.refund(payment.paymentId, refundPayload);
-            } catch (rzpErr) {
-                console.error('[Payment] Razorpay refund error:', rzpErr.message);
-                return res.status(502).json({
-                    message: 'Razorpay refund failed',
-                    error: rzpErr.message,
-                });
-            }
+        if (!razorpay || !payment.paymentId) {
+            return res.status(503).json({ message: 'Refund gateway unavailable' });
+        }
+        try {
+            const refundPayload = amount ? { amount: Math.round(amount * 100) } : {};
+            refundResult = await razorpay.payments.refund(payment.paymentId, refundPayload);
+        } catch (rzpErr) {
+            console.error('[Payment] Razorpay refund error:', rzpErr.message);
+            return res.status(502).json({ message: 'Razorpay refund failed', error: rzpErr.message });
         }
 
         payment.status = 'REFUNDED';
@@ -458,7 +484,7 @@ async function refundPayment(req, res) {
         await payment.save();
 
         // Sync order paymentStatus to REFUNDED (non-fatal)
-        await updateOrderPaymentStatus(String(payment.order), 'REFUNDED', token);
+        await updateOrderPaymentStatus(String(payment.order), 'REFUNDED');
 
         // Publish payment.refunded event
         await publishEvent('PAYMENT_NOTIFICATION.PAYMENT_REFUNDED', 'payment.refunded', {
@@ -489,5 +515,6 @@ module.exports = {
     refundPayment,
     getPayment,
     getPaymentByOrder,
+    reconcilePayment,
     setRazorpayClient,
 };

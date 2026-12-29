@@ -140,6 +140,7 @@ describe('End-to-End Payment Flow & Failure Paths', () => {
 
         // ─── STEP 2: VERIFY PAYMENT SIGNATURE ────────────────────────────────
         const razorpayPaymentId = 'pay_test_transaction_98765';
+        mockRazorpay.payments.fetch=jest.fn().mockResolvedValue({id:razorpayPaymentId,order_id:razorpayOrderId,status:"captured",currency:"INR",amount:149950});
         const signature = computeSignature(razorpayOrderId, razorpayPaymentId);
 
         const verifyRes = await request(app)

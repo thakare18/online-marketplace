@@ -44,6 +44,7 @@ describe('Payment Service', () => {
                 }),
             },
             payments: {
+                fetch:jest.fn().mockResolvedValue({id:"pay_rzp_valid_999",order_id:"order_rzp_valid",status:"captured",currency:"INR",amount:50000}),
                 refund: jest.fn().mockResolvedValue({
                     id: 'rfnd_rzp_99999',
                     entity: 'refund',
@@ -265,6 +266,27 @@ describe('Payment Service', () => {
         });
     });
 
+    describe('payment capture and setup',()=>{
+        it('returns public setup status without credentials',async()=>{
+            const r=await request(app).get('/api/payments/configuration').expect(200);
+            expect(r.body).toEqual({provider:'Razorpay',configured:true});
+        });
+        it('keeps authorized payments pending and reconciles a later capture exactly once',async()=>{
+            const order=new mongoose.Types.ObjectId();
+            const record=await paymentModel.create({order,razorpayOrderId:'order_wait',user:userId,status:'CREATED',price:{amount:5500,currency:'INR'}});
+            const path='/api/payments/reconcile/'+order;
+            const receipt={id:'pay_wait',order_id:'order_wait',amount:5500,currency:'INR',status:'authorized'};
+            mockRazorpay.orders.fetchPayments=jest.fn().mockResolvedValueOnce({items:[receipt]}).mockResolvedValueOnce({items:[{...receipt,status:'captured',amount:500}]}).mockResolvedValueOnce({items:[{...receipt,status:'captured'}]});
+            await request(app).post(path).set('Cookie',otherAuthCookie).expect(404);
+            await request(app).post(path).set('Cookie',authCookie).expect(202);
+            await request(app).post(path).set('Cookie',authCookie).expect(409);
+            expect((await paymentModel.findById(record._id)).status).toBe('CREATED');
+            await request(app).post(path).set('Cookie',authCookie).expect(200);
+            await request(app).post(path).set('Cookie',authCookie).expect(200);
+            expect(mockRazorpay.orders.fetchPayments).toHaveBeenCalledTimes(3);
+            expect((await paymentModel.findById(record._id)).status).toBe('COMPLETED');
+        });
+    });
     describe('POST /api/payments/verify', () => {
         const secret = process.env.RAZORPAY_KEY_SECRET || 'test_razorpay_secret';
 
