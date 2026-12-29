@@ -19,7 +19,7 @@ let overrideModel = null;
  * Checks whether the AI provider has been configured via environment variables
  */
 function isConfigured() {
-    return !!(overrideModel || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY);
+    return !!(process.env.LOCAL_AI_URL || overrideModel || process.env.GOOGLE_API_KEY || process.env.GEMINI_API_KEY);
 }
 
 /**
@@ -134,7 +134,12 @@ const graph = new StateGraph(MessagesAnnotation)
 const agent = graph.compile();
 
 module.exports = agent;
-module.exports.agent = agent;
+module.exports.agent = {
+  invoke(input,context) {
+    if (process.env.LOCAL_AI_URL && !overrideModel) return require('./local').invokeLocal(input,context);
+    return agent.invoke(input,context);
+  }
+};
 module.exports.graph = graph;
 module.exports.setModel = setModel;
 module.exports.resetModel = resetModel;

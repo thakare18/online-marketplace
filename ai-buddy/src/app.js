@@ -65,7 +65,7 @@ app.get('/health', (req, res) => {
     res.status(200).json({
         status: 'healthy',
         service: 'ai-buddy',
-        provider: 'google-gemini',
+        provider: process.env.LOCAL_AI_URL ? 'local-llama' : 'google-gemini',
         aiConfigured: isConfigured(),
         uptime: process.uptime(),
         timestamp: new Date().toISOString()
@@ -126,6 +126,7 @@ app.post('/api/chat', async (req, res) => {
 
         return res.status(200).json({
             reply,
+            products:agentResponse.products, orders:agentResponse.orders,cart:agentResponse.cart,
             messages: messages.map(m => ({
                 role: m._getType ? m._getType() : m.constructor.name,
                 content: m.content
