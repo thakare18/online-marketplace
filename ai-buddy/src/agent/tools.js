@@ -48,7 +48,7 @@ function handleServiceError(error, serviceName) {
 
 // ─── 1. Product Search ────────────────────────────────────────────────────────
 const searchProducts = tool(
-    async ({ query }, ctx) => {
+    async ({ query, maxprice }, ctx) => {
         if (!query || typeof query !== 'string' || !query.trim()) {
             return JSON.stringify({ error: "Search query must be a non-empty string" });
         }
@@ -57,7 +57,7 @@ const searchProducts = tool(
             const token = extractToken(ctx);
             const headers = token ? { Authorization: `Bearer ${token}` } : {};
             const response = await axios.get(`${PRODUCT_SERVICE_URL}/api/products`, {
-                params: { q: query.trim() },
+                params: { q: query.trim(), ...(maxprice !== undefined && { maxprice }) },
                 headers,
                 timeout: DEFAULT_TIMEOUT_MS
             });
@@ -91,7 +91,8 @@ const searchProducts = tool(
         name: "searchProducts",
         description: "Search products in the marketplace based on a query keyword or product title",
         schema: z.object({
-            query: z.string().describe("Search query for products")
+            query: z.string().describe("Product keywords without the budget"),
+            maxprice: z.number().nonnegative().optional().describe("Maximum price in INR")
         })
     }
 );

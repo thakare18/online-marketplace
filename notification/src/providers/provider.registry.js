@@ -13,7 +13,7 @@ class EmailProvider {
     }
 
     isConfigured() {
-        return Boolean(process.env.EMAIL_USER);
+        return sendEmail.isConfigured();
     }
 
     async send({ to, subject, text, html }) {
