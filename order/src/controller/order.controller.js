@@ -177,6 +177,7 @@ async function createOrder(req, res) {
             paymentStatus: order.paymentStatus,
         };
         await publishOrderEvent('order.created', orderEventPayload);
+        await publishOrderEvent('ORDER_NOTIFICATION.ORDER_CREATED', orderEventPayload);
 
         // Legacy queue name for backward compat
         await publishOrderEvent('ORDER_SELLER_DASHBOARD.ORDER_CREATED', orderEventPayload);

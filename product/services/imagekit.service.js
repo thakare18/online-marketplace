@@ -1,18 +1,21 @@
 const ImageKit = require('imagekit');
-const { v4: uuidv4 } = require("uuid")
+const { randomUUID } = require("node:crypto");
 
 
 
-const imagekit = new ImageKit({
-    publicKey: process.env.IMAGEKIT_PUBLIC_KEY || 'test_public',
-    privateKey: process.env.IMAGEKIT_PRIVATE_KEY || 'test_private',
-    urlEndpoint: process.env.IMAGEKIT_URL_ENDPOINT || 'https://ik.imagekit.io/demo',
+const imagekit = process.env.IMAGEKIT_PUBLIC_KEY && process.env.IMAGEKIT_PRIVATE_KEY && process.env.IMAGEKIT_URL_ENDPOINT && new ImageKit({
+    publicKey: process.env.IMAGEKIT_PUBLIC_KEY,
+    privateKey: process.env.IMAGEKIT_PRIVATE_KEY,
+    urlEndpoint: process.env.IMAGEKIT_URL_ENDPOINT,
 });
 
 async function uploadImage({ buffer, folder = '/products' }) {
+    const ext = imageExtension(buffer);
+    if (!ext) throw new Error('Unsupported image format');
+    if (!imagekit) throw new Error('Missing ImageKit configuration');
     const res = await imagekit.upload({
         file: buffer,
-        fileName: uuidv4(),
+        fileName: randomUUID() + "." + ext,
         folder,
     });
     return {
@@ -22,4 +25,10 @@ async function uploadImage({ buffer, folder = '/products' }) {
     };
 }
 
-module.exports = { imagekit, uploadImage };
+function imageExtension(buffer) {
+    const header = buffer.subarray(0, 8).toString('hex');
+    if (header === '89504e470d0a1a0a') return 'png';
+    if (header.startsWith('ffd8ff')) return 'jpg';
+    if (header.startsWith('52494646') && buffer.toString('ascii', 8, 12) === 'WEBP') return 'webp';
+}
+module.exports = { imagekit, uploadImage, imageExtension };

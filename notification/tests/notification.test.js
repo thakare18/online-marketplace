@@ -8,7 +8,7 @@ const Notification = require('../src/models/notification.model');
 const templates = require('../src/templates/templates');
 const { EmailProvider, SmsProvider, PushProvider } = require('../src/providers/provider.registry');
 const registerListeners = require('../src/broker/listners');
-const { processedEvents, sendNotificationSafely } = registerListeners;
+const jwt = require('jsonwebtoken');
 
 // Mock broker
 const mockQueueHandlers = new Map();
@@ -26,7 +26,7 @@ describe('Notification Service', () => {
     beforeEach(() => {
         jest.clearAllMocks();
         mockQueueHandlers.clear();
-        if (processedEvents) processedEvents.clear();
+
 
         mockSendMail = jest.fn().mockResolvedValue({
             messageId: 'test-msg-12345',
@@ -51,10 +51,11 @@ describe('Notification Service', () => {
             expect(res.body.message).toContain('up and running');
         });
 
-        it('GET /health should return healthy status and uptime', async () => {
+        it('GET /health reports offline consumers even with the database connected', async () => {
             const res = await request(app).get('/health');
             expect(res.status).toBe(200);
-            expect(res.body.status).toBe('healthy');
+            expect(res.body.status).toBe('degraded');
+            expect(res.body.readiness).toMatchObject({ database: 'connected', events: 'offline', emailProvider: 'configured' });
             expect(res.body.service).toBe('notification');
             expect(res.body.uptime).toBeDefined();
         });
@@ -124,7 +125,7 @@ describe('Notification Service', () => {
         });
 
         it('should handle order.created and send order confirmation email', async () => {
-            const handler = mockQueueHandlers.get('order.created');
+            const handler = mockQueueHandlers.get('ORDER_NOTIFICATION.ORDER_CREATED');
             expect(handler).toBeDefined();
 
             await handler({
@@ -316,6 +317,44 @@ describe('Notification Service', () => {
         });
     });
 
+    it('saves an unread notification without contacting SMTP in inbox-only mode', async () => {
+        process.env.INBOX_ONLY = 'true';
+        try {
+            await mockQueueHandlers.get('AUTH_NOTIFICATION.USER_CREATED')({ email: 'local@example.com' });
+            expect(mockSendMail).not.toHaveBeenCalled();
+            const entry = await Notification.findOne({ recipient: 'local@example.com' });
+            expect(entry).toMatchObject({ channel: 'IN_APP', readAt: null, status: 'SENT' });
+        } finally {
+            delete process.env.INBOX_ONLY;
+        }
+    });
+
+    it('persists one private inbox entry and preserves the first read time on replay', async () => {
+        process.env.JWT_SECRET = 'test-notification';
+        const auth = email => 'Bearer ' + jwt.sign({ id: 'user', email }, process.env.JWT_SECRET);
+        const url = '/api/notifications';
+        const data = { email: 'buyer@example.com', orderId: 'abc' };
+        const handler = mockQueueHandlers.get('ORDER_NOTIFICATION.ORDER_CREATED');
+        const owner = auth(data.email);
+        await Promise.all([handler(data), handler(data)]);
+        await request(app).get(url).expect(401);
+        const { body } = await request(app).get(url).set('Authorization', owner).expect(200);
+        expect(body.notifications).toHaveLength(1);
+        const item = body.notifications[0];
+        expect(item.readAt).toBeNull();
+        const read = token => request(app).patch(url + '/' + item._id + '/read').set('Authorization', token).expect(204);
+        await read(auth('other@example.com'));
+        await request(app).get(url + '/unread-count').set('Authorization', owner).expect(200, { count: 1 });
+        await read(owner);
+        const first = await Notification.findById(item._id);
+        expect(first.readAt).toBeInstanceOf(Date);
+        await handler(data);
+        await read(owner);
+        expect((await Notification.findById(item._id)).readAt).toEqual(first.readAt);
+        await request(app).get(url + '/unread-count').set('Authorization', owner).expect(200, { count: 0 });
+        expect(mockSendMail).toHaveBeenCalledTimes(1);
+    });
+
     describe('Idempotency & Deduplication', () => {
         it('should not send duplicate emails for the same event and order ID', async () => {
             const handler = mockQueueHandlers.get('PAYMENT_NOTIFICATION.PAYMENT_COMPLETED');
@@ -349,7 +388,7 @@ describe('Notification Service', () => {
         });
 
         it('should not crash when email is missing in data payload', async () => {
-            const handler = mockQueueHandlers.get('order.created');
+            const handler = mockQueueHandlers.get('ORDER_NOTIFICATION.ORDER_CREATED');
             await expect(
                 handler({ orderId: 'ord_no_email', totalPrice: { amount: 100 } }, {})
             ).resolves.not.toThrow();

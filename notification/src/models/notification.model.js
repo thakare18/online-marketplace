@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 
 const notificationSchema = new mongoose.Schema(
     {
+        deliveryKey: { type: String, unique: true, sparse: true },
         eventId: {
             type: String,
             index: true,
