@@ -1,5 +1,5 @@
 const productModel = require('../models/product.model');
-const { uploadImage } = require('../../services/imagekit.service');
+const { uploadImage, imagekit, imageExtension } = require('../../services/imagekit.service');
 const mongoose = require('mongoose');
 const { publishToQueue } = require('../broker/broker');
 
@@ -32,6 +32,10 @@ async function publishProductEvent(eventName, data) {
  * Accepts multipart/form-data with fields: title, description, priceAmount, priceCurrency, category, stock, images[] (files)
  */
 async function createProduct(req, res) {
+    const uploaded = [];
+    async function cleanup() {
+        await Promise.allSettled(uploaded.map(photo => imagekit.deleteFile(photo.id)));
+    }
     try {
         const { title, description, priceAmount, priceCurrency = 'INR', category } = req.body;
         const stock = req.body.stock !== undefined ? Number(req.body.stock) : 0;
@@ -55,17 +59,22 @@ async function createProduct(req, res) {
             images.push({url:url.href, thumbnail:url.href});
         }
         if (req.files && req.files.length > 0) {
+            if (req.files.some(file => !imageExtension(file.buffer))) {
+                return res.status(422).json({ message: 'Choose a JPEG, PNG or WebP photo.' });
+            }
             const uploadResults = await Promise.allSettled(
                 req.files.map(file => uploadImage({ buffer: file.buffer }))
             );
-            images.push(...uploadResults.filter(r=>r.status==='fulfilled').map(r=>r.value));
+            uploaded.push(...uploadResults.filter(r=>r.status==='fulfilled').map(r=>r.value));
 
             const failures = uploadResults.filter(r => r.status === 'rejected');
             if (failures.length > 0) {
-                return res.status(422).json({message:'Photo upload failed. Choose JPEG, PNG or WebP photos up to 5 MB and try again.'});
+                await cleanup();
+                return res.status(502).json({ message: 'ImageKit upload failed. Please try again later.' });
             }
         }
 
+        images.push(...uploaded);
         const product = await productModel.create({
             title,
             description,
@@ -76,6 +85,7 @@ async function createProduct(req, res) {
             stock
         });
 
+        uploaded.length = 0;
         // Publish standardized events
         await publishProductEvent('product.created', {
             productId: product._id,
@@ -108,7 +118,8 @@ async function createProduct(req, res) {
             data: product,
         });
     } catch (err) {
-        console.error('Create product error', err);
+        await cleanup();
+        console.error('Create product error', err.message);
         return res.status(500).json({ message: 'Internal server error' });
     }
 }
