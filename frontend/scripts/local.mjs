@@ -23,6 +23,13 @@ function serviceRequire(name) {
 }
 async function serve(name) {
   const require = serviceRequire(name);
+  if (name === "notification") {
+    require("dotenv").config({
+      path: resolve(frontend, "../notification/.env"),
+      quiet: true,
+    });
+    process.env.INBOX_ONLY ??= "true";
+  }
   const mongoose = require("mongoose");
   await mongoose.connect(process.env.MONGO_URL);
   const brokerPaths = {
@@ -108,7 +115,7 @@ async function launch() {
     ALLOWED_ORIGINS: "http://127.0.0.1:5173,http://localhost:5173",
     JWT_SECRET: randomBytes(32).toString("hex"),
     REFRESH_TOKEN_SECRET: randomBytes(32).toString("hex"),
-    INBOX_ONLY: "true",
+
     REDIS_HOST: "127.0.0.1",
     REDIS_PORT: "1",
     REDIS_PASSWORD: "",

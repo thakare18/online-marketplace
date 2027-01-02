@@ -1,4 +1,5 @@
 const tools = require("./tools");
+const { StateGraph, Annotation, START, END } = require("@langchain/langgraph");
 
 async function lookup(question, context) {
   const id = question.match(/\b[0-9a-f]{24}\b/i)?.[0];
@@ -20,7 +21,8 @@ async function lookup(question, context) {
     return JSON.parse(
       await tools.getProductDetails.invoke({ productId: id }, context),
     );
-  const query = question
+  const budget = question.match(/\b(?:under|below|up to|max|within)\s*(?:₹|inr|rs\.?)?\s*(\d[\d,]*(?:\.\d+)?)/i);
+  const query = question.replace(budget?.[0] || "", "")
     .replace(
       /\b(show|find|me|some|please|the|for|recommend|search|what|is|a|an|are|do|you|have|under|inr|rs|best|products|price|available)\b/gi,
       " ",
@@ -28,11 +30,11 @@ async function lookup(question, context) {
     .replace(/[?₹]/g, " ")
     .trim();
   if (!query) return {};
-  return JSON.parse(await tools.searchProducts.invoke({ query }, context));
+  const args = { query };
+  if (budget) args.maxprice = Number(budget[1].replaceAll(",", ""));
+  return JSON.parse(await tools.searchProducts.invoke(args, context));
 }
-async function invokeLocal(input, context) {
-  const question = input.messages.at(-1).content;
-  const facts = await lookup(question, context);
+async function answer({ question, facts }) {
   if (facts.error) return { messages: [{ content: facts.error }] };
   if(facts.success && facts.cart) return {messages:[{content:facts.message}],cart:facts.cart};
   if(facts.orderId) return {messages:[{content:"Order #"+facts.orderId.slice(-8)+" · "+facts.status+" · "+facts.paymentStatus}],orders:[facts]};
@@ -105,4 +107,25 @@ async function invokeLocal(input, context) {
     products: facts.products?.slice(0, 5), orders:facts.orders?.slice(0,5),
   };
 }
-module.exports = { invokeLocal };
+const state = Annotation.Root({
+  question: Annotation(),
+  facts: Annotation(),
+  result: Annotation(),
+});
+const localGraph = new StateGraph(state)
+  .addNode("retrieve", async ({ question }, config) => ({
+    facts: await lookup(question, config),
+  }))
+  .addNode("answer", async (state) => ({ result: await answer(state) }))
+  .addEdge(START, "retrieve")
+  .addEdge("retrieve", "answer")
+  .addEdge("answer", END)
+  .compile();
+
+async function invokeLocal(input, config) {
+  const { result } = await localGraph.invoke(
+    { question: input.messages.at(-1).content }, config,
+  );
+  return result;
+}
+module.exports = { invokeLocal, localGraph };

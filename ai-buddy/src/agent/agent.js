@@ -63,7 +63,7 @@ const graph = new StateGraph(MessagesAnnotation)
         const token = config?.metadata?.token;
 
         const toolCallResults = await Promise.all(toolCalls.map(async (call) => {
-            const tool = tools[call.name];
+            const tool = toolList.find(candidate => candidate.name === call.name);
             if (!tool) {
                 return new ToolMessage({
                     content: JSON.stringify({ error: `Tool '${call.name}' is not supported.` }),
@@ -135,9 +135,12 @@ const agent = graph.compile();
 
 module.exports = agent;
 module.exports.agent = {
-  invoke(input,context) {
+  async invoke(input,context) {
     if (process.env.LOCAL_AI_URL && !overrideModel) return require('./local').invokeLocal(input,context);
-    return agent.invoke(input,context);
+    const result = await agent.invoke(input,context);
+    const search = result.messages.findLast(m => m instanceof ToolMessage && m.name === 'searchProducts');
+    if (search) result.products = JSON.parse(search.content).products?.slice(0, 5);
+    return result;
   }
 };
 module.exports.graph = graph;
