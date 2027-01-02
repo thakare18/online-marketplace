@@ -1,9 +1,21 @@
-require('dotenv').config();
+require('dotenv').config({ path: require('path').join(__dirname, '.env') });
 const app = require('./src/app');
 
 const PORT = process.env.PORT || 3006;
 
-require('mongoose').connect(process.env.MONGO_URL || process.env.MONGO_URI).catch(() => console.error('Notification database unavailable'));
+const uri = process.env.MONGO_URL || process.env.MONGO_URI;
+if (!uri || !process.env.JWT_SECRET || !process.env.RABBIT_URL) {
+    throw new Error('Set MONGO_URL, JWT_SECRET and RABBIT_URL in notification/.env');
+}
+async function connectDatabase() {
+    try {
+        await require('mongoose').connect(uri);
+    } catch {
+        console.error('Notification database unavailable, retrying in 5 seconds');
+        setTimeout(connectDatabase, 5000).unref();
+    }
+}
+connectDatabase();
 const server = app.listen(PORT, () => {
     console.log(`Notification service is running on port ${PORT}`);
 });

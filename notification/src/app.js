@@ -1,7 +1,7 @@
 const express = require('express');
 const { connect } = require('./broker/broker');
 const setListeners = require('./broker/listners');
-const { providerRegistry } = require('./providers/provider.registry');
+const { EmailProvider } = require('./providers/provider.registry');
 
 const app = express();
 
@@ -36,32 +36,44 @@ app.use((req, res, next) => {
 app.use(express.json({ limit: '10kb' }));
 app.use('/api/notifications', require('./inbox'));
 
-// Auto-connect and register listeners in normal runtime
-if (process.env.NODE_ENV !== 'test') {
-    connect()
-        .then(() => {
-            setListeners();
-        })
-        .catch((err) => {
-            console.warn('[Notification] RabbitMQ connection warning at startup:', err.message);
+const db = require('mongoose').connection;
+let listening = false;
+async function startConsumers() {
+    let broker;
+    try {
+        broker = await connect();
+        if (!broker) throw new Error('Broker unavailable');
+        await setListeners();
+        listening = true;
+        broker.once?.('close', () => {
+            listening = false;
+            setTimeout(startConsumers, 5000).unref();
         });
+    } catch {
+        if (broker?.close) await broker.close().catch(() => {});
+        console.warn('[Notification] Event subscription failed, retrying in 5 seconds');
+        setTimeout(startConsumers, 5000).unref();
+    }
 }
-
-// ─── Health & Status Routes ──────────────────────────────────────────────────
+if (process.env.NODE_ENV !== 'test') {
+    if (db.readyState === 1) startConsumers();
+    else db.once('connected', startConsumers);
+}
 
 app.get('/', (req, res) => {
     res.status(200).json({ message: 'Notification service is up and running' });
 });
 
 app.get('/health', (req, res) => {
-    const emailProvider = providerRegistry?.get('email');
     res.status(200).json({
-        status: 'healthy',
+        status: db.readyState === 1 && listening ? 'healthy' : 'degraded',
         service: 'notification',
         uptime: process.uptime(),
         timestamp: new Date().toISOString(),
         readiness: {
-            emailProvider: emailProvider?.isConfigured() ? 'configured' : 'unconfigured'
+            events: listening ? 'listening' : 'offline',
+            database: db.readyState === 1 ? 'connected' : 'disconnected',
+            emailProvider: process.env.INBOX_ONLY === 'true' ? 'disabled' : EmailProvider.isConfigured() ? 'configured' : 'unconfigured'
         }
     });
 });
