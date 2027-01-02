@@ -8,6 +8,10 @@ async function connect() {
         connection = await amqplib.connect(process.env.RABBIT_URL);
         console.log('[Notification Broker] Connected to RabbitMQ');
         channel = await connection.createChannel();
+        await channel.prefetch(5);
+        channel.on('error', () => console.warn('[Notification Broker] Channel failed'));
+        const current = connection;
+        channel.on('close', () => current.close().catch(() => {}));
 
         connection.on('close', () => {
             console.warn('[Notification Broker] RabbitMQ connection closed');
@@ -23,7 +27,7 @@ async function connect() {
 
         return connection;
     } catch (error) {
-        console.error('[Notification Broker] Error connecting to RabbitMQ:', error.message);
+        console.error('[Notification Broker] RabbitMQ connection failed:', error.code || 'check RABBIT_URL');
         connection = null;
         channel = null;
     }
@@ -59,7 +63,8 @@ async function subscribeToQueue(queueName, callback) {
         }
         await channel.assertQueue(queueName, { durable: true });
 
-        channel.consume(queueName, async (msg) => {
+        const consumer = channel;
+        await consumer.consume(queueName, async (msg) => {
             if (msg === null) return;
             try {
                 const raw = JSON.parse(msg.content.toString());
@@ -67,15 +72,19 @@ async function subscribeToQueue(queueName, callback) {
                 const message = (raw && typeof raw === 'object' && raw.data !== undefined)
                     ? raw.data
                     : raw;
-                await callback(message);
-                channel.ack(msg);
+                await callback(message, raw);
+                consumer.ack(msg);
             } catch (err) {
                 console.error(`[Notification Broker] Error processing message from ${queueName}:`, err.message);
-                try { channel.nack(msg, false, false); } catch (_) {}
+                const retry = !(err instanceof SyntaxError) && !['ValidationError', 'CastError', 'TypeError'].includes(err.name);
+                if (retry) {
+                    await new Promise(resolve => setTimeout(resolve, 2000));
+                }
+                try { consumer.nack(msg, false, retry); } catch (_) {}
             }
         });
     } catch (error) {
-        console.error('[Notification Broker] Error subscribing to queue:', error.message);
+        throw error;
     }
 }
 

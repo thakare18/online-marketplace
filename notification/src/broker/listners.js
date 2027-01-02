@@ -4,121 +4,46 @@ const templates = require('../templates/templates');
 const Notification = require('../models/notification.model');
 const mongoose = require('mongoose');
 
-// In-memory cache for idempotency deduplication
-const processedEvents = new Set();
-
-/**
- * Record notification status in DB if connected (non-fatal).
- */
-async function recordNotification({ eventId, recipient, channel = 'EMAIL', event, subject, body, status, error, metadata }) {
-    if (mongoose.connection.readyState === 1) {
-        try {
-            await Notification.create({
-                eventId,
-                recipient,
-                channel,
-                event,
-                subject,
-                body,
-                status,
-                error,
-                metadata,
-            });
-        } catch (dbErr) {
-            console.warn('[Notification] Failed to record notification in DB:', dbErr.message);
-        }
-    }
-}
-
-/**
- * Check if event has already been processed (idempotency guard).
- */
-async function isDuplicate(idempotencyKey) {
-    if (!idempotencyKey) return false;
-    if (processedEvents.has(idempotencyKey)) return true;
-
-    if (mongoose.connection.readyState === 1) {
-        try {
-            const existing = await Notification.findOne({ eventId: idempotencyKey, status: 'SENT' }).exec();
-            if (existing) {
-                processedEvents.add(idempotencyKey);
-                return true;
-            }
-        } catch (_) {}
-    }
-    return false;
-}
-
-/**
- * Send template notification safely with idempotency and error recording.
- */
+const inFlight = new Map();
 async function sendNotificationSafely({ eventName, data, rawEnvelope, getTemplate, defaultRecipient }) {
-    try {
-        if (!data || typeof data !== 'object') {
-            console.warn(`[Notification] Received empty or invalid data for ${eventName}, skipping.`);
-            return;
-        }
-
-        const recipient = data.email || defaultRecipient;
-        const idempotencyKey = rawEnvelope?.id
-            || rawEnvelope?.eventId
-            || `${eventName}_${data.orderId || data.paymentId || data.transactionId || data.productId || data.id || recipient}_${data.newStatus || data.status || ''}`;
-
-        // Idempotency check
-        if (await isDuplicate(idempotencyKey)) {
-            console.log(`[Notification] Duplicate event detected (${idempotencyKey}), skipping.`);
-            return;
-        }
-
-        if (!recipient) {
-            console.warn(`[Notification] No recipient email available for ${eventName}, skipping delivery.`);
-            return;
-        }
-
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    const recipient = data.email || defaultRecipient;
+    if (!recipient) return;
+    const eventId = rawEnvelope?.id || rawEnvelope?.eventId ||
+        `${eventName}_${data.paymentId || data.transactionId || data.orderId || data.productId || data.id || recipient}_${data.newStatus || data.status || ''}`;
+    const deliveryKey = JSON.stringify([eventName, String(eventId), recipient]);
+    if (inFlight.has(deliveryKey)) return inFlight.get(deliveryKey);
+    const work = (async () => {
+        if (mongoose.connection.readyState !== 1) throw new Error('Notification database unavailable');
         const { subject, text, html } = getTemplate(data);
+        const record = await Notification.findOneAndUpdate({ deliveryKey }, { $setOnInsert: {
+            deliveryKey, eventId, recipient, channel: 'IN_APP', event: eventName,
+            subject, body: text, status: 'SKIPPED',
+            metadata: { orderId: data.orderId, paymentId: data.paymentId },
+        } }, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true });
+        if (record.status === 'SENT') return;
         if (process.env.INBOX_ONLY === 'true') {
-            await recordNotification({eventId:idempotencyKey,recipient,channel:'IN_APP',event:eventName,subject,body:text,status:'SENT'});
-            processedEvents.add(idempotencyKey);
+            await Notification.updateOne({ _id: record._id }, { $set: { status: 'SENT', error: null } });
             return;
         }
         const result = await sendEmail(recipient, subject, text, html);
-
-        if (result && result.success) {
-            processedEvents.add(idempotencyKey);
-            await recordNotification({
-                eventId: idempotencyKey,
-                recipient,
-                channel: 'EMAIL',
-                event: eventName,
-                subject,
-                body: text,
-                status: 'SENT',
-                metadata: { orderId: data.orderId, paymentId: data.paymentId },
-            });
-        } else {
-            await recordNotification({
-                eventId: idempotencyKey,
-                recipient,
-                channel: 'EMAIL',
-                event: eventName,
-                subject,
-                body: text,
-                status: 'FAILED',
-                error: result?.error || 'Unknown email failure',
-                metadata: { orderId: data.orderId },
-            });
-        }
-    } catch (err) {
-        console.error(`[Notification] Handler error for ${eventName}:`, err.message);
-    }
+        await Notification.updateOne({ _id: record._id }, { $set: {
+            channel: 'EMAIL', status: result.success ? 'SENT' : 'FAILED', error: result.error || null,
+        } });
+        if (!result.success) console.warn('[Notification] Email delivery failed for', eventName);
+    })();
+    inFlight.set(deliveryKey, work);
+    try { await work; } finally { inFlight.delete(deliveryKey); }
 }
 
 /**
  * Register all notification event listeners.
  */
-module.exports = function registerListeners() {
+module.exports = async function registerListeners() {
+    const subscriptions = [];
+    const subscribe = (...args) => subscriptions.push(subscribeToQueue(...args));
     // ─── AUTH EVENTS ──────────────────────────────────────────────────────────
-    subscribeToQueue('AUTH_NOTIFICATION.USER_CREATED', async (data, raw) => {
+    subscribe('AUTH_NOTIFICATION.USER_CREATED', async (data, raw) => {
         await sendNotificationSafely({
             eventName: 'user.created',
             data,
@@ -129,7 +54,7 @@ module.exports = function registerListeners() {
     });
 
     // ─── PAYMENT EVENTS ───────────────────────────────────────────────────────
-    subscribeToQueue('PAYMENT_NOTIFICATION.PAYMENT_INITIATED', async (data, raw) => {
+    subscribe('PAYMENT_NOTIFICATION.PAYMENT_INITIATED', async (data, raw) => {
         await sendNotificationSafely({
             eventName: 'payment.initiated',
             data,
@@ -139,7 +64,7 @@ module.exports = function registerListeners() {
         });
     });
 
-    subscribeToQueue('PAYMENT_NOTIFICATION.PAYMENT_COMPLETED', async (data, raw) => {
+    subscribe('PAYMENT_NOTIFICATION.PAYMENT_COMPLETED', async (data, raw) => {
         await sendNotificationSafely({
             eventName: 'payment.completed',
             data,
@@ -149,7 +74,7 @@ module.exports = function registerListeners() {
         });
     });
 
-    subscribeToQueue('PAYMENT_NOTIFICATION.PAYMENT_FAILED', async (data, raw) => {
+    subscribe('PAYMENT_NOTIFICATION.PAYMENT_FAILED', async (data, raw) => {
         await sendNotificationSafely({
             eventName: 'payment.failed',
             data,
@@ -159,7 +84,7 @@ module.exports = function registerListeners() {
         });
     });
 
-    subscribeToQueue('PAYMENT_NOTIFICATION.PAYMENT_REFUNDED', async (data, raw) => {
+    subscribe('PAYMENT_NOTIFICATION.PAYMENT_REFUNDED', async (data, raw) => {
         await sendNotificationSafely({
             eventName: 'payment.refunded',
             data,
@@ -170,7 +95,7 @@ module.exports = function registerListeners() {
     });
 
     // ─── PRODUCT EVENTS ───────────────────────────────────────────────────────
-    subscribeToQueue('PRODUCT_NOTIFICATION.PRODUCT_CREATED', async (data, raw) => {
+    subscribe('PRODUCT_NOTIFICATION.PRODUCT_CREATED', async (data, raw) => {
         await sendNotificationSafely({
             eventName: 'product.created',
             data,
@@ -181,7 +106,7 @@ module.exports = function registerListeners() {
     });
 
     // ─── ORDER EVENTS ─────────────────────────────────────────────────────────
-    subscribeToQueue('order.created', async (data, raw) => {
+    subscribe('ORDER_NOTIFICATION.ORDER_CREATED', async (data, raw) => {
         await sendNotificationSafely({
             eventName: 'order.created',
             data,
@@ -191,17 +116,7 @@ module.exports = function registerListeners() {
         });
     });
 
-    subscribeToQueue('ORDER_NOTIFICATION.ORDER_CREATED', async (data, raw) => {
-        await sendNotificationSafely({
-            eventName: 'order.created',
-            data,
-            rawEnvelope: raw,
-            getTemplate: (d) => templates.orderCreated(d),
-            defaultRecipient: data?.email,
-        });
-    });
-
-    subscribeToQueue('order.cancelled', async (data, raw) => {
+    subscribe('order.cancelled', async (data, raw) => {
         await sendNotificationSafely({
             eventName: 'order.cancelled',
             data,
@@ -211,7 +126,7 @@ module.exports = function registerListeners() {
         });
     });
 
-    subscribeToQueue('ORDER_NOTIFICATION.ORDER_CANCELLED', async (data, raw) => {
+    subscribe('ORDER_NOTIFICATION.ORDER_CANCELLED', async (data, raw) => {
         await sendNotificationSafely({
             eventName: 'order.cancelled',
             data,
@@ -221,7 +136,7 @@ module.exports = function registerListeners() {
         });
     });
 
-    subscribeToQueue('order.status_updated', async (data, raw) => {
+    subscribe('order.status_updated', async (data, raw) => {
         const status = data?.newStatus;
         let templateFn = (d) => templates.genericNotification(`Order status updated to ${status}`, d);
 
@@ -239,8 +154,8 @@ module.exports = function registerListeners() {
         });
     });
 
+    await Promise.all(subscriptions);
     console.log('[Notification] All event listeners initialized');
 };
 
-module.exports.processedEvents = processedEvents;
 module.exports.sendNotificationSafely = sendNotificationSafely;
